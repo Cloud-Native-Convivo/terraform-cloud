@@ -446,7 +446,7 @@ resource "aws_ecs_task_definition" "bff" {
   container_definitions = jsonencode([
     {
       name  = "bff"
-      image = "docker.io/${var.docker_hub_user}/bff-convivo:develop" # ponytail: main sin CI de Docker todavia (12 commits atras), usar :latest cuando se mergee develop->main
+      image = "docker.io/${var.docker_hub_user}/bff-convivo:latest" # todos los servicios usan :latest, publicado desde main por el workflow docker de cada repo
       repositoryCredentials = {
         credentialsParameter = aws_secretsmanager_secret.dockerhub.arn
       }
