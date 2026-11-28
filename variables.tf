@@ -1,5 +1,5 @@
 variable "aws_region" {
-  description = "Región AWS. ERS.md/despliegue-ecs-fargate.md usan us-east-1."
+  description = "Región AWS usada por la arquitectura del proyecto."
   type        = string
   default     = "us-east-1"
 }
@@ -36,6 +36,18 @@ variable "cognito_google_client_id" {
   type        = string
 }
 
+variable "cognito_external_user_pool_id" {
+  description = "ID de un User Pool de Cognito de OTRA cuenta (ej. us-east-1_xxxxxxxxx) contra el que el bff y los microservicios validan el JWT. Vacio = usar el pool de esta cuenta."
+  type        = string
+  default     = ""
+}
+
+variable "cognito_external_client_id" {
+  description = "App Client ID del User Pool externo (el que usa el frontend desplegado). Solo aplica si cognito_external_user_pool_id esta definido."
+  type        = string
+  default     = ""
+}
+
 variable "cognito_google_client_secret" {
   description = "OAuth Client Secret de la app de Google Cloud, usado como Identity Provider federado en el User Pool de Cognito (residentes)."
   type        = string
@@ -43,7 +55,7 @@ variable "cognito_google_client_secret" {
 }
 
 variable "mail_password" {
-  description = "App Password de Gmail (cuenta con 2FA, generada en myaccount.google.com/apppasswords) para el relay SMTP de notificaciones de ms-gastos-comunes. No es la contraseña de la cuenta."
+  description = "Clave SMTP generada en Brevo (SMTP & API > SMTP) para el relay smtp-relay.brevo.com de ms-gastos-comunes y ms-espacios-comunes. No es la contraseña de la cuenta de Brevo."
   type        = string
   sensitive   = true
 }
@@ -84,10 +96,10 @@ variable "availability_zone_b" {
   default     = "us-east-1b"
 }
 
-# ponytail: single-AZ para subnet de microservicios (igual que despliegue-ecs-fargate.md) — sin HA de cómputo entre AZs.
+# ponytail: single-AZ para subnet de microservicios — sin HA de cómputo entre AZs.
 # Subir a multi-AZ (2da subnet privada + ECS service desplegado en ambas) si el curso pide alta disponibilidad real.
 
-# ERS.md v2.0: ms-residentes eliminado (perfil vive en atributos de Cognito/Entra ID, TD-13/TD-14).
+# ms-residentes eliminado (perfil vive en atributos de Cognito/Entra ID, TD-13/TD-14).
 # ms-espacios-comunes y ms-gastos-comunes son los dos microservicios de dominio de esta edición,
 # cada uno con su propio Oracle Free como sidecar (database-per-service real, RF-2/RF-3).
 variable "domain_microservices" {
@@ -111,6 +123,13 @@ variable "domain_microservices" {
       db_name     = "gastos_db"
       health_path = "/actuator/health"
     }
+    # Sin endpoint /health propio (el HEALTHCHECK de su Dockerfile apunta a una ruta que
+    # no existe); /docs es el mismo chequeo que usa su docker-compose.yml.
+    "ms-condominios" = {
+      port        = 8084
+      db_name     = "condominios_db"
+      health_path = "/docs"
+    }
   }
 }
 
@@ -125,7 +144,7 @@ variable "frontend_residente_origin" {
 }
 
 variable "service_env_vars" {
-  description = "Variables de entorno adicionales (no secretas) por microservicio de dominio, con clave igual a la de domain_microservices. Lenguajes decididos (ERS.md TD-02): ms-espacios-comunes Python/FastAPI, ms-gastos-comunes Java/Spring Boot (SPRING_*)."
+  description = "Variables de entorno adicionales (no secretas) por microservicio de dominio, con clave igual a la de domain_microservices. Lenguajes decididos (TD-02): ms-espacios-comunes Python/FastAPI, ms-gastos-comunes Java/Spring Boot (SPRING_*)."
   type        = map(map(string))
   default     = {}
 }

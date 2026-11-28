@@ -14,19 +14,19 @@ Plantilla adaptable. Al adaptarla o extenderla, sigue estas reglas — no borres
 - Comentarios explicativos del PORQUÉ de una regla son contenido, se conservan.
 - Ante la duda entre conservar o borrar: conservar, y marcar `(sin uso actual en este componente)` en vez de eliminar.
 - Sin emojis en código HCL, PR, docs generadas ni output. En commits rige Gitmoji (§11.2) por convención del proyecto.
-- Nada de solución genérica de tutorial. Cada recurso HCL responde a la arquitectura real de Convivo en AWS Academy Learner Lab (`us-east-1`) -- `ERS.md` y `despliegue-ecs-fargate.md` no existen en este workspace (verificado 2026-10-14).
+- Nada de solución genérica de tutorial. Cada recurso HCL responde a la arquitectura real de Convivo en AWS Academy Learner Lab (`us-east-1`) y a la arquitectura de referencia del proyecto.
 
 ## 0. Jerarquía de reglas
 
 Cuando dos reglas de este archivo entran en conflicto, se resuelven en este orden:
 
 1. Seguridad y corrección — nunca se sacrifican por ninguna otra regla (sin secretos expuestos, sin `0.0.0.0/0` innecesario).
-2. Convenciones del proyecto verificadas directamente contra el código HCL real (`ERS.md` y `despliegue-ecs-fargate.md` no existen en este workspace, verificado 2026-10-14).
+2. Convenciones del proyecto verificadas contra el código HCL real.
 3. Minimalismo (sección 6, disciplina Ponytail) — se aplica solo después de satisfacer 1 y 2.
 
 ## 1. Resumen del proyecto
 
-Infraestructura como Código (IaC) para la plataforma **Convivo** en Amazon Web Services (AWS), región `us-east-1`. Provee la red (VPC, subnets públicas/privadas, Security Groups), balanceo interno (NLB), API Gateway HTTP API con VPC Link y Lambda Authorizer liviano (`jwt-basico`), clúster ECS Fargate con 6 servicios contenerizados (BFF, Espacios Comunes con sidecar Oracle Free, Gastos Comunes con sidecar Oracle Free, Config Server, Discovery Server y RabbitMQ), Secrets Manager y User Pool en Amazon Cognito (residentes, federado con Google).
+Infraestructura como Código (IaC) para la plataforma **Convivo** en Amazon Web Services (AWS), región `us-east-1`. Provee la red (VPC, subnets públicas/privadas, Security Groups), balanceo interno (NLB), API Gateway HTTP API con VPC Link y Lambda Authorizer liviano (`jwt-basico`), clúster ECS Fargate con 8 servicios contenerizados (BFF, Espacios Comunes, Gastos Comunes y Condominios —los tres de dominio con sidecar Oracle Free—, Config Server, Discovery Server, RabbitMQ y Mailpit), Secrets Manager y User Pool en Amazon Cognito (residentes, federado con Google).
 
 Entorno de ejecución objetivo: **AWS Academy Learner Lab** (cuenta sin permisos `iam:CreateRole`, reusando `LabRole` preexistente, y con credenciales temporales con sesión de 4 horas).
 
@@ -150,6 +150,10 @@ Ejemplos:
 
 **Regla de no-firma:** Nunca agregar trailers de autoría de agente/IA (`Co-Authored-By: Claude`, etc.) en commits o descripciones de PR.
 
+**Branch protection / PR:** `main` y `develop` protegidas en GitHub: requieren PR, sin review obligatorio (equipo de dos personas: a menudo no hay otra persona que apruebe), con la rama al día (`strict`) y conversaciones resueltas; ni los administradores pueden saltarse las reglas (`enforce_admins`) y no hay force push ni borrado; checks de CI en verde obligatorios.
+
+**Checks obligatorios de este repo** (estado verificado el 2026-11-03): en `develop`, `Terraform Validate & Format`; en `main`, los mismos y además `TFLint`, `IaC Security (Trivy)`, `PR Title`, `Workflow Lint`, `Analyze (actions)`. El auto-merge está permitido: Dependabot lo activa con squash solo para parches y versiones menores (`.github/workflows/dependabot-auto.yml`) y los saltos de versión mayor se mergean a mano. Detalle y comparación con los demás repos: `AGENTS.md` raíz del workspace, §11.3.
+
 ## 12. Límites del agente
 
 **Siempre (sin pedir permiso):**
@@ -171,9 +175,9 @@ terraform plan -var-file=terraform.tfvars -out=tfplan
 terraform apply tfplan
 ```
 
-Para actualizar los contenedores en ECS sin destruir la infraestructura, usar el script raíz:
-```powershell
-.\deploy-ecs.ps1 -All
+Para actualizar un contenedor en ECS sin destruir la infraestructura, usar AWS CLI con credenciales vigentes y el servicio correspondiente:
+```bash
+aws ecs update-service --cluster convivo-cluster --service convivo-bff --force-new-deployment --region us-east-1
 ```
 
 ## 14. Relación en el Workspace

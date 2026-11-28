@@ -10,3 +10,11 @@ aws-credential
 .codegraph/
 __pycache__/
 *.pyc
+
+# planes de Terraform: contienen valores sensibles
+tfplan
+*.tfplan
+
+
+# Memoria local de projectmem (por persona, no se versiona)
+.projectmem/

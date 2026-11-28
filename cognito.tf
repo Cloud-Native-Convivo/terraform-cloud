@@ -1,9 +1,9 @@
-# AWS Cognito: identidad exclusiva de RESIDENTE (ERS.md §1.2/§4.6). Azure Entra ID sigue
+# AWS Cognito: identidad exclusiva de RESIDENTE. Azure Entra ID sigue
 # siendo el único issuer para ADMIN — no se mezclan roles en este User Pool, por eso el rol
 # se infiere del issuer del JWT (Cognito = RESIDENTE, Entra ID = ADMIN) sin necesitar grupo
 # ni atributo custom de rol acá.
 #
-# Unidad/torre/piso viven como atributos custom del propio usuario (ERS.md TD-13: sin
+# Unidad/torre/piso viven como atributos custom del propio usuario (TD-13: sin
 # microservicio ni BD de perfil) — torre/piso opcionales (Ley 21.442, condominios Tipo B
 # sin torre/piso), la obligatoriedad de "unidad" se valida en el formulario, no en el schema.
 
@@ -95,6 +95,14 @@ resource "aws_cognito_identity_provider" "google" {
     client_id        = var.cognito_google_client_id
     client_secret    = var.cognito_google_client_secret
     authorize_scopes = "openid email profile"
+    # Cognito agrega estas claves al crear un IdP de Google; sin declararlas, cada plan
+    # propone borrarlas (cambio in-place perpetuo, detectado en la corrida contra aws-emulator).
+    attributes_url                = "https://people.googleapis.com/v1/people/me?personFields="
+    attributes_url_add_attributes = "true"
+    authorize_url                 = "https://accounts.google.com/o/oauth2/v2/auth"
+    oidc_issuer                   = "https://accounts.google.com"
+    token_request_method          = "POST"
+    token_url                     = "https://www.googleapis.com/oauth2/v4/token"
   }
 
   attribute_mapping = {
@@ -163,4 +171,11 @@ resource "aws_cognito_user_pool_client" "residentes" {
 
   # Respuestas genéricas ante usuario inexistente: no revela qué correos están registrados.
   prevent_user_existence_errors = "ENABLED"
+
+  # generate_secret solo se fija al crear el cliente y AWS no lo devuelve: tras importar el cliente
+  # existente el estado lo trae en null y el plan propone REEMPLAZARLO (nuevo Client ID, login roto
+  # en el frontend desplegado). El cliente es público (false) tanto en AWS como acá.
+  lifecycle {
+    ignore_changes = [generate_secret]
+  }
 }
