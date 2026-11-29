@@ -200,3 +200,73 @@ resource "aws_ecs_service" "domain" {
 
   depends_on = [aws_ecs_service.config_server, aws_ecs_service.discovery_server, aws_ecs_service.rabbitmq, aws_ecs_service.mailpit, aws_lb_listener.domain, aws_efs_mount_target.oracle]
 }
+
+resource "aws_ecs_service" "kafka" {
+  name            = "${var.project}-kafka"
+  cluster         = aws_ecs_cluster.main.id
+  task_definition = aws_ecs_task_definition.kafka.arn
+  desired_count   = 1
+
+  # Un solo broker con identidad fija (node.id 1): con el rolling default la task nueva
+  # se registraria en el NLB junto a la vieja como un segundo "broker 1" con otro
+  # estado. Parar la vieja antes evita ese split-brain, a costa de un corte por deploy.
+  deployment_minimum_healthy_percent = 0
+  deployment_maximum_percent         = 100
+  availability_zone_rebalancing      = "DISABLED"
+
+  # Margen sobre el startPeriod (60s) del healthCheck del contenedor: sin esto (default 0)
+  # ECS actua sobre el health check TCP del NLB desde el primer segundo.
+  health_check_grace_period_seconds = 120
+
+  network_configuration {
+    subnets         = [aws_subnet.microservices.id]
+    security_groups = [aws_security_group.microservices.id]
+  }
+
+  # Solo Fargate on-demand: una interrupcion de Spot reinicia el unico broker y borra sus datos.
+  capacity_provider_strategy {
+    capacity_provider = "FARGATE"
+    weight            = 1
+    base              = 0
+  }
+
+  load_balancer {
+    target_group_arn = aws_lb_target_group.kafka.arn
+    container_name   = "kafka"
+    container_port   = 9092
+  }
+
+  depends_on = [aws_lb_listener.kafka]
+}
+
+resource "aws_ecs_service" "kafka_ui" {
+  name            = "${var.project}-kafka-ui"
+  cluster         = aws_ecs_cluster.main.id
+  task_definition = aws_ecs_task_definition.kafka_ui.arn
+  desired_count   = 1
+
+  # Doble del startPeriod (120s) del healthCheck del contenedor: Spring Boot en 0.5 vCPU tarda.
+  health_check_grace_period_seconds = 240
+
+  network_configuration {
+    subnets         = [aws_subnet.microservices.id]
+    security_groups = [aws_security_group.microservices.id]
+  }
+
+  dynamic "capacity_provider_strategy" {
+    for_each = local.capacity_provider_strategy
+    content {
+      capacity_provider = capacity_provider_strategy.value.capacity_provider
+      weight            = capacity_provider_strategy.value.weight
+      base              = capacity_provider_strategy.value.base
+    }
+  }
+
+  load_balancer {
+    target_group_arn = aws_lb_target_group.kafka_ui.arn
+    container_name   = "kafka-ui"
+    container_port   = 8080
+  }
+
+  depends_on = [aws_ecs_service.kafka, aws_lb_listener.kafka_ui]
+}

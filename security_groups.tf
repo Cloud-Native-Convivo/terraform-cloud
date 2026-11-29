@@ -19,10 +19,12 @@ resource "aws_security_group" "microservices" {
 
 resource "aws_security_group_rule" "microservices_self_ingress" {
   # bff, config-server, discovery-server, rabbitmq (AMQP + management UI),
-  # mailpit (SMTP + bandeja web) + puertos de los microservicios de dominio
-  # (dinámico vía var.domain_microservices) + Oracle sidecar (1521)
+  # mailpit (SMTP + bandeja web), kafka (9092) y kafka-ui (8080) + puertos de los
+  # microservicios de dominio (dinámico vía var.domain_microservices) + Oracle sidecar (1521).
+  # Kafka va en PLAINTEXT sin SASL: la unica barrera es esta subnet privada. Riesgo
+  # conocido y aceptado para el Learner Lab; no replicar fuera de el.
   for_each = toset(concat(
-    ["3000", "8888", "8761", "5672", "15672", "1521", "1025", "8025"],
+    ["3000", "8888", "8761", "5672", "15672", "1521", "1025", "8025", "9092", "8080"],
     [for k, v in var.domain_microservices : tostring(v.port)]
   ))
 
