@@ -173,3 +173,30 @@ resource "aws_apigatewayv2_route" "kafka_ui" {
   target             = "integrations/${aws_apigatewayv2_integration.kafka_ui.id}"
   authorization_type = "NONE"
 }
+
+# --- Consola de management de RabbitMQ: publica y sin authorizer -------------------------
+# Mismo patron que kafka-ui: HTTP_PROXY por VPC Link al listener 15672 del NLB, path
+# reenviado tal cual (/rabbitmq/...), y RabbitMQ la sirve bajo ese prefijo
+# (path_prefix, task_definitions.tf). Riesgo aceptado: queda publica detras de su propio
+# login, sin authorizer (el navegador no manda Bearer token). Solo entran los usuarios
+# con tag de management: convivo-admin (administrator) y convivo-observador (monitoring, permisos
+# vacios: ve colas y metricas pero no lee mensajes ni purga). Los usuarios de servicio
+# tienen tags vacios y no pueden iniciar sesion. Para uso diario, usar convivo-observador
+# (password en el secret convivo/rabbitmq/observador); admin solo para administrar.
+resource "aws_apigatewayv2_integration" "rabbitmq_console" {
+  api_id             = aws_apigatewayv2_api.main.id
+  integration_type   = "HTTP_PROXY"
+  integration_method = "ANY"
+  connection_type    = "VPC_LINK"
+  connection_id      = aws_apigatewayv2_vpc_link.main.id
+  integration_uri    = aws_lb_listener.rabbitmq_console.arn
+}
+
+resource "aws_apigatewayv2_route" "rabbitmq_console" {
+  for_each = toset(["ANY /rabbitmq", "ANY /rabbitmq/{proxy+}"])
+
+  api_id             = aws_apigatewayv2_api.main.id
+  route_key          = each.value
+  target             = "integrations/${aws_apigatewayv2_integration.rabbitmq_console.id}"
+  authorization_type = "NONE"
+}

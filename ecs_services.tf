@@ -81,7 +81,13 @@ resource "aws_ecs_service" "rabbitmq" {
     container_port   = 5672
   }
 
-  depends_on = [aws_lb_listener.rabbitmq, aws_efs_mount_target.rabbitmq]
+  load_balancer {
+    target_group_arn = aws_lb_target_group.rabbitmq_console.arn
+    container_name   = "rabbitmq"
+    container_port   = 15672
+  }
+
+  depends_on = [aws_lb_listener.rabbitmq, aws_lb_listener.rabbitmq_console, aws_efs_mount_target.rabbitmq]
 }
 
 resource "aws_ecs_service" "mailpit" {

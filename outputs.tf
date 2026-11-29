@@ -32,3 +32,8 @@ output "kafka_ui_url" {
   description = "URL de la consola Kafka UI (solo lectura), sin barra final: la ruta /kafka-ui/{proxy+} de API Gateway exige algo tras la barra. Usuario convivo-admin; password en el secret convivo/kafka-ui/password de Secrets Manager."
   value       = "${trimsuffix(aws_apigatewayv2_stage.default.invoke_url, "/")}/kafka-ui"
 }
+
+output "rabbitmq_console_url" {
+  description = "URL de la consola de management de RabbitMQ, sin barra final (la ruta /rabbitmq/{proxy+} de API Gateway exige algo tras la barra). Para ver colas usar el usuario convivo-observador (monitoring); password en el secret convivo/rabbitmq/observador de Secrets Manager."
+  value       = "${trimsuffix(aws_apigatewayv2_stage.default.invoke_url, "/")}/rabbitmq"
+}

@@ -91,6 +91,33 @@ resource "aws_lb_listener" "rabbitmq" {
   }
 }
 
+# Consola de management de RabbitMQ (15672, servida bajo /rabbitmq). Listener propio
+# porque API Gateway la integra por VPC Link contra ese listener, igual que kafka-ui.
+resource "aws_lb_target_group" "rabbitmq_console" {
+  name               = "${var.project}-tg-rabbitmq-console"
+  port               = 15672
+  protocol           = "TCP"
+  vpc_id             = aws_vpc.main.id
+  target_type        = "ip"
+  preserve_client_ip = false
+
+  health_check {
+    protocol = "TCP"
+    port     = "15672"
+  }
+}
+
+resource "aws_lb_listener" "rabbitmq_console" {
+  load_balancer_arn = aws_lb.internal.arn
+  port              = 15672
+  protocol          = "TCP"
+
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.rabbitmq_console.arn
+  }
+}
+
 # Mailpit (correo de prueba, SES no disponible en Academy Learner Lab). SMTP
 # (1025) es el puerto funcional -- lo usa ms-espacios-comunes para enviar
 # correo, mismo motivo que RabbitMQ 5672 arriba (Cloud Map bloqueado, IPs de
