@@ -298,6 +298,12 @@ resource "aws_ecs_task_definition" "rabbitmq" {
         # de Fargate al intentar autogenerarlo (bug conocido de la imagen
         # oficial en Fargate). Nodo único, sin clustering: no es secreto real.
         { name = "RABBITMQ_ERLANG_COOKIE", value = "convivo-rabbitmq-cookie" },
+        # API Gateway cuelga la consola de management en /rabbitmq sin reescribir el
+        # path (como kafka-ui), asi que RabbitMQ la sirve bajo ese prefijo: la UI y la
+        # API quedan en /rabbitmq/... y el bootstrap llama a /rabbitmq/api. Equivale a
+        # management.path_prefix = /rabbitmq; en env va como arg Erlang porque la
+        # imagen no trae conf.d que escribir. Probado con rabbitmq:4-management.
+        { name = "RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS", value = "-rabbitmq_management path_prefix \"/rabbitmq\"" },
         # Sin usuario propio, el broker corre con el "guest" default, que
         # RabbitMQ restringe a conexiones desde localhost. Este admin solo lo
         # usan rabbitmq-bootstrap y la UI de management: los servicios entran
@@ -411,7 +417,7 @@ locals {
   # bff queda en loop de "PLAIN login refused" contra RabbitMQ).
   rabbitmq_bootstrap_script = replace(<<-EOT
     set -eu
-    api() { curl -fsS --retry 20 --retry-connrefused --retry-delay 3 -u "$RABBITMQ_DEFAULT_USER:$RABBITMQ_DEFAULT_PASS" -X PUT -H 'content-type: application/json' "http://localhost:15672/api/$1" -d "$2"; }
+    api() { curl -fsS --retry 20 --retry-connrefused --retry-delay 3 -u "$RABBITMQ_DEFAULT_USER:$RABBITMQ_DEFAULT_PASS" -X PUT -H 'content-type: application/json' "http://localhost:15672/rabbitmq/api/$1" -d "$2"; }
     # Sin esto, las topic-permissions de abajo dan 400 "no_such_exchange":
     # el exchange lo declara el BFF (messaging.service.ts, assertExchange)
     # recien al conectarse, pero no puede conectarse sin permisos, y los
