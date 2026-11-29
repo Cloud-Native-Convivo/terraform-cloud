@@ -223,13 +223,11 @@ resource "aws_ecs_service" "kafka" {
     security_groups = [aws_security_group.microservices.id]
   }
 
-  dynamic "capacity_provider_strategy" {
-    for_each = local.capacity_provider_strategy
-    content {
-      capacity_provider = capacity_provider_strategy.value.capacity_provider
-      weight            = capacity_provider_strategy.value.weight
-      base              = capacity_provider_strategy.value.base
-    }
+  # Solo Fargate on-demand: una interrupcion de Spot reinicia el unico broker y borra sus datos.
+  capacity_provider_strategy {
+    capacity_provider = "FARGATE"
+    weight            = 1
+    base              = 0
   }
 
   load_balancer {
