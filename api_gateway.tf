@@ -20,7 +20,9 @@ resource "aws_apigatewayv2_api" "main" {
       "http://localhost:4200",
     ])
     allow_methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
-    allow_headers = ["Authorization", "Content-Type", "X-Usuario-Roles", "X-Usuario-Sub", "*"]
+    # Idempotency-Key va explicito: HTTP API no honra "*" como comodin en las cabeceras
+    # pedidas por el preflight (verificado 2026-11-28).
+    allow_headers = ["Authorization", "Content-Type", "Idempotency-Key", "X-Usuario-Roles", "X-Usuario-Sub", "*"]
     max_age       = 3600
   }
 }
