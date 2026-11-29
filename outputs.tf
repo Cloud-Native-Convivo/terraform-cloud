@@ -27,3 +27,8 @@ output "cognito_hosted_ui_domain" {
   description = "Dominio del Hosted UI de Cognito — el frontend residente redirige acá para login/signup con Google."
   value       = "${aws_cognito_user_pool_domain.residentes.domain}.auth.${var.aws_region}.amazoncognito.com"
 }
+
+output "kafka_ui_url" {
+  description = "URL de la consola Kafka UI (solo lectura), sin barra final: la ruta /kafka-ui/{proxy+} de API Gateway exige algo tras la barra. Usuario convivo-admin; password en el secret convivo/kafka-ui/password de Secrets Manager."
+  value       = "${trimsuffix(aws_apigatewayv2_stage.default.invoke_url, "/")}/kafka-ui"
+}
