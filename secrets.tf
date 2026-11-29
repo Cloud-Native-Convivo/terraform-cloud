@@ -126,11 +126,11 @@ locals {
     # que aparece aca. Salen de las constantes de cada app (EXCHANGE_*/COLA_* en espacios,
     # RabbitMqConfig en gastos); si una app declara un recurso nuevo, agregarlo aca o el
     # broker responde ACCESS_REFUSED. topic_write son las routing keys que publica en
-    # espacios_events (outbox: reserva_espacio_creada, reserva_confirmada, reserva_expirada).
+    # espacios_events (outbox: reserva_espacio_creada, reserva_confirmada, reserva_expirada, reserva_cancelada).
     "ms-espacios-comunes" = {
       env         = "RABBITMQ_PASS_ESPACIOS"
       recursos    = "^(espacios_events|espacios_dlx|espacios_comandos_queue|espacios_comandos_dlq|gasto_fallido|gasto_fallido_dlq|reserva_pagada|reserva_pagada_dlq|notificaciones_queue|notificaciones_dlq|reserva_pdf_queue|reserva_pdf_dlq)$"
-      topic_write = "^(reserva_espacio_creada|reserva_confirmada|reserva_expirada)$"
+      topic_write = "^(reserva_espacio_creada|reserva_confirmada|reserva_expirada|reserva_cancelada)$"
     }
     "ms-gastos-comunes" = {
       env         = "RABBITMQ_PASS_GASTOS"
@@ -190,6 +190,32 @@ resource "aws_secretsmanager_secret" "rabbitmq_bff_url" {
 resource "aws_secretsmanager_secret_version" "rabbitmq_bff_url" {
   secret_id     = aws_secretsmanager_secret.rabbitmq_bff_url.id
   secret_string = "amqp://bff:${random_password.rabbitmq["bff"].result}@${aws_lb.internal.dns_name}:5672"
+}
+
+# ---------------------------------------------------------
+# Kafka UI: password del login propio de la consola
+# ---------------------------------------------------------
+# kafka-ui queda publica detras de API Gateway sin authorizer (el navegador no
+# tiene JWT), asi que este login es la unica barrera. El usuario no es secreto
+# y va en la task definition; solo la password vive aca.
+resource "random_password" "kafka_ui" {
+  length  = 32
+  special = false
+}
+
+resource "aws_secretsmanager_secret" "kafka_ui" {
+  name                    = "${var.project}/kafka-ui/password"
+  description             = "Password del login de Kafka UI (usuario convivo-admin)"
+  recovery_window_in_days = 0
+
+  tags = {
+    Service = "kafka-ui"
+  }
+}
+
+resource "aws_secretsmanager_secret_version" "kafka_ui" {
+  secret_id     = aws_secretsmanager_secret.kafka_ui.id
+  secret_string = random_password.kafka_ui.result
 }
 
 # ---------------------------------------------------------

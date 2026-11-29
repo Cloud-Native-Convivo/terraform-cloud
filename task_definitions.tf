@@ -298,6 +298,12 @@ resource "aws_ecs_task_definition" "rabbitmq" {
         # de Fargate al intentar autogenerarlo (bug conocido de la imagen
         # oficial en Fargate). Nodo único, sin clustering: no es secreto real.
         { name = "RABBITMQ_ERLANG_COOKIE", value = "convivo-rabbitmq-cookie" },
+        # API Gateway cuelga la consola de management en /rabbitmq sin reescribir el
+        # path (como kafka-ui), asi que RabbitMQ la sirve bajo ese prefijo: la UI y la
+        # API quedan en /rabbitmq/... y el bootstrap llama a /rabbitmq/api. Equivale a
+        # management.path_prefix = /rabbitmq; en env va como arg Erlang porque la
+        # imagen no trae conf.d que escribir. Probado con rabbitmq:4-management.
+        { name = "RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS", value = "-rabbitmq_management path_prefix \"/rabbitmq\"" },
         # Sin usuario propio, el broker corre con el "guest" default, que
         # RabbitMQ restringe a conexiones desde localhost. Este admin solo lo
         # usan rabbitmq-bootstrap y la UI de management: los servicios entran
@@ -411,7 +417,7 @@ locals {
   # bff queda en loop de "PLAIN login refused" contra RabbitMQ).
   rabbitmq_bootstrap_script = replace(<<-EOT
     set -eu
-    api() { curl -fsS --retry 20 --retry-connrefused --retry-delay 3 -u "$RABBITMQ_DEFAULT_USER:$RABBITMQ_DEFAULT_PASS" -X PUT -H 'content-type: application/json' "http://localhost:15672/api/$1" -d "$2"; }
+    api() { curl -fsS --retry 20 --retry-connrefused --retry-delay 3 -u "$RABBITMQ_DEFAULT_USER:$RABBITMQ_DEFAULT_PASS" -X PUT -H 'content-type: application/json' "http://localhost:15672/rabbitmq/api/$1" -d "$2"; }
     # Sin esto, las topic-permissions de abajo dan 400 "no_such_exchange":
     # el exchange lo declara el BFF (messaging.service.ts, assertExchange)
     # recien al conectarse, pero no puede conectarse sin permisos, y los
@@ -594,6 +600,11 @@ resource "aws_ecs_task_definition" "domain" {
           { name = "EUREKA_HOST", value = aws_lb.internal.dns_name },
           { name = "EUREKA_PORT", value = "8761" },
         ],
+        # Lo leen las dos apps FastAPI (pydantic-settings, kafka_bootstrap_servers); sin esto
+        # caen a localhost:9092 y fallan con 'Unable connect to "localhost:9092"'.
+        contains(local.kafka_clients, each.key) ? [
+          { name = "KAFKA_BOOTSTRAP_SERVERS", value = local.kafka_bootstrap },
+        ] : [],
         each.key == "ms-gastos-comunes" ? [
           { name = "SPRING_PROFILES_ACTIVE", value = "aws" },
           { name = "MANAGEMENT_HEALTH_RABBIT_ENABLED", value = "false" },
@@ -691,6 +702,200 @@ resource "aws_ecs_task_definition" "domain" {
         timeout     = 15
         retries     = 5 # 300s de startPeriod (máximo que permite ECS) + 5x30s de reintentos = ~450s de margen para el primer boot
         startPeriod = 300
+      }
+    }
+  ])
+}
+
+# ---------------------------------------------------------
+# Kafka (broker unico KRaft) + Kafka UI
+# ---------------------------------------------------------
+locals {
+  # Direccion que usan los clientes (apps y kafka-ui) y que el broker anuncia:
+  # el NLB interno, no la IP de la task (cambia en cada deploy).
+  kafka_bootstrap = "${aws_lb.internal.dns_name}:9092"
+
+  # Apps de dominio que hablan con Kafka; ms-gastos-comunes no lo usa.
+  kafka_clients = toset(["ms-espacios-comunes", "ms-condominios"])
+
+  kafka_ui_user = "convivo-admin"
+
+  # Mismos topicos y retencion que docker-compose.kafka.yml de ms-espacios-comunes
+  # (3 particiones; historial 90 dias, alertas 7 dias), pero con factor de
+  # replicacion 1: con un solo broker, RF 3 hace fallar el create con
+  # InvalidReplicationFactorException. Las apps NO crean topicos (el broker corre con
+  # auto-create apagado); solo los crea este sidecar.
+  kafka_topicos = {
+    "espacios.historial.v1" = 7776000000
+    "espacios.alertas.v1"   = 604800000
+  }
+
+  # replace(...,"\r","") -- mismo motivo que rabbitmq_bootstrap_script: el .tf puede
+  # tener CRLF y bash leeria "set -eu\r". Habla con el listener LOCAL (127.0.0.1:9094),
+  # no con el NLB: no depende de que el target ya este healthy ni del hairpin del NLB.
+  # Reintenta porque el sidecar arranca apenas el healthcheck del broker da HEALTHY.
+  kafka_init_script = replace(<<-EOT
+    set -eu
+    BS=127.0.0.1:9094
+    crear() { /opt/kafka/bin/kafka-topics.sh --bootstrap-server "$BS" --create --if-not-exists --topic "$1" --partitions 3 --replication-factor 1 --config "retention.ms=$2"; }
+    for intento in 1 2 3 4 5 6; do
+      %{~for topico, retencion in local.kafka_topicos}
+      crear '${topico}' ${retencion} &&
+      %{~endfor}
+      break
+      sleep 5
+    done
+    /opt/kafka/bin/kafka-topics.sh --bootstrap-server "$BS" --describe --exclude-internal
+  EOT
+  , "\r", "")
+}
+
+resource "aws_ecs_task_definition" "kafka" {
+  family                   = "${var.project}-kafka"
+  network_mode             = "awsvpc"
+  requires_compatibilities = ["FARGATE"]
+  # Heap 1g (-Xms = -Xmx, sin redimensionar en caliente) para broker + controller KRaft
+  # en el mismo proceso, con trafico de demo. Los 2048 MB de la task cubren, ademas del
+  # heap, metaspace/threads/buffers (~400 MB) y el pico de las JVM cortas del healthcheck
+  # y del sidecar kafka-init (heap 128m cada una). Con menos memoria el broker se
+  # arriesga al OOM kill; 1024 de CPU es el minimo de Fargate que admite 2048 MB.
+  cpu                = "1024"
+  memory             = "2048"
+  execution_role_arn = data.aws_iam_role.lab.arn
+  task_role_arn      = data.aws_iam_role.lab.arn
+
+  # Sin volumen EFS a proposito (decision del equipo): los datos viven en el disco
+  # efimero de la task y se pierden al reiniciarla. kafka-init recrea los topicos, pero
+  # los mensajes, offsets de consumer groups y outbox ya publicado no se recuperan.
+  container_definitions = jsonencode([
+    {
+      name  = "kafka"
+      image = "docker.io/apache/kafka:4.2.2"
+      repositoryCredentials = {
+        credentialsParameter = aws_secretsmanager_secret.dockerhub.arn
+      }
+      portMappings = [{ containerPort = 9092, protocol = "tcp" }]
+      environment = [
+        { name = "CLUSTER_ID", value = "Q29udml2b0thZmthMDAwMQ" }, # UUID base64 de 22 chars, fijo: el cluster se reformatea con el mismo id en cada arranque
+        { name = "KAFKA_NODE_ID", value = "1" },
+        { name = "KAFKA_PROCESS_ROLES", value = "broker,controller" },
+        { name = "KAFKA_CONTROLLER_QUORUM_VOTERS", value = "1@localhost:9093" },
+        { name = "KAFKA_CONTROLLER_LISTENER_NAMES", value = "CONTROLLER" },
+        # CONTROLLER (9093) y LOCAL (9094) solo escuchan dentro de la task: el SG ni el NLB
+        # los exponen. PLAINTEXT (9092) es el que alcanzan los clientes por el NLB y
+        # anuncia el DNS del NLB. LOCAL sirve al healthcheck y a kafka-init, y es el
+        # inter-broker para que ninguna conexion interna dependa de salir por el NLB.
+        { name = "KAFKA_LISTENERS", value = "PLAINTEXT://0.0.0.0:9092,CONTROLLER://127.0.0.1:9093,LOCAL://127.0.0.1:9094" },
+        { name = "KAFKA_ADVERTISED_LISTENERS", value = "PLAINTEXT://${local.kafka_bootstrap},LOCAL://127.0.0.1:9094" },
+        { name = "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP", value = "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,LOCAL:PLAINTEXT" },
+        { name = "KAFKA_INTER_BROKER_LISTENER_NAME", value = "LOCAL" },
+        { name = "KAFKA_LOG_DIRS", value = "/var/lib/kafka/data" },
+        # Un solo broker: todo lo replicado a 1, o los topicos internos (__consumer_offsets,
+        # transacciones) no se pueden crear y los consumer groups no arrancan.
+        { name = "KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR", value = "1" },
+        { name = "KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR", value = "1" },
+        { name = "KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", value = "1" },
+        { name = "KAFKA_DEFAULT_REPLICATION_FACTOR", value = "1" },
+        { name = "KAFKA_MIN_INSYNC_REPLICAS", value = "1" },
+        { name = "KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS", value = "0" },
+        { name = "KAFKA_AUTO_CREATE_TOPICS_ENABLE", value = "false" },
+        { name = "KAFKA_HEAP_OPTS", value = "-Xms1g -Xmx1g" },
+      ]
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          "awslogs-group"         = aws_cloudwatch_log_group.service["kafka"].name
+          "awslogs-region"        = var.aws_region
+          "awslogs-stream-prefix" = "ecs"
+        }
+      }
+      healthCheck = {
+        # kafka-broker-api-versions.sh habla el protocolo de verdad (un puerto abierto no
+        # prueba que el broker atienda). Levanta otra JVM: el heap se acota en linea, si no
+        # heredaria el -Xms1g/-Xmx1g del contenedor.
+        command     = ["CMD-SHELL", "KAFKA_HEAP_OPTS='-Xms64m -Xmx128m' /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server 127.0.0.1:9094 > /dev/null 2>&1 || exit 1"]
+        interval    = 30
+        timeout     = 20
+        retries     = 3
+        startPeriod = 60
+      }
+    },
+    {
+      # Crea los topicos una vez que el broker responde; --if-not-exists lo hace
+      # idempotente. essential=false: al terminar (exit 0) la task sigue viva.
+      name       = "kafka-init"
+      image      = "docker.io/apache/kafka:4.2.2"
+      essential  = false
+      entryPoint = ["bash", "-c"]
+      command    = [local.kafka_init_script]
+      dependsOn = [
+        { containerName = "kafka", condition = "HEALTHY" },
+      ]
+      repositoryCredentials = {
+        credentialsParameter = aws_secretsmanager_secret.dockerhub.arn
+      }
+      environment = [
+        { name = "KAFKA_HEAP_OPTS", value = "-Xms64m -Xmx128m" },
+      ]
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          "awslogs-group"         = aws_cloudwatch_log_group.service["kafka"].name
+          "awslogs-region"        = var.aws_region
+          "awslogs-stream-prefix" = "init"
+        }
+      }
+    }
+  ])
+}
+
+resource "aws_ecs_task_definition" "kafka_ui" {
+  family                   = "${var.project}-kafka-ui"
+  network_mode             = "awsvpc"
+  requires_compatibilities = ["FARGATE"]
+  cpu                      = "512"
+  memory                   = "1024"
+  execution_role_arn       = data.aws_iam_role.lab.arn
+  task_role_arn            = data.aws_iam_role.lab.arn
+
+  container_definitions = jsonencode([
+    {
+      name  = "kafka-ui"
+      image = "docker.io/kafbat/kafka-ui:v1.3.0" # misma version que docker-compose.kafka.yml de ms-espacios-comunes
+      repositoryCredentials = {
+        credentialsParameter = aws_secretsmanager_secret.dockerhub.arn
+      }
+      portMappings = [{ containerPort = 8080, protocol = "tcp" }]
+      environment = [
+        { name = "KAFKA_CLUSTERS_0_NAME", value = "convivo" },
+        { name = "KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS", value = local.kafka_bootstrap },
+        # Solo lectura: la consola es publica (detras de API Gateway, solo la protege su
+        # login), asi que no debe poder crear/borrar topicos ni publicar mensajes.
+        { name = "KAFKA_CLUSTERS_0_READONLY", value = "true" },
+        { name = "DYNAMIC_CONFIG_ENABLED", value = "false" },
+        { name = "AUTH_TYPE", value = "LOGIN_FORM" },
+        { name = "SPRING_SECURITY_USER_NAME", value = local.kafka_ui_user },
+        # API Gateway cuelga la consola de /kafka-ui sin reescribir el path.
+        { name = "SERVER_SERVLET_CONTEXT_PATH", value = "/kafka-ui" },
+        { name = "JAVA_OPTS", value = "-Xms128m -Xmx512m" },
+      ]
+      secrets = [
+        { name = "SPRING_SECURITY_USER_PASSWORD", valueFrom = aws_secretsmanager_secret.kafka_ui.arn },
+      ]
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          "awslogs-group"         = aws_cloudwatch_log_group.service["kafka-ui"].name
+          "awslogs-region"        = var.aws_region
+          "awslogs-stream-prefix" = "ecs"
+        }
+      }
+      healthCheck = {
+        command     = ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8080/kafka-ui/actuator/health || exit 1"]
+        interval    = 30
+        timeout     = 10
+        retries     = 3
+        startPeriod = 120
       }
     }
   ])
